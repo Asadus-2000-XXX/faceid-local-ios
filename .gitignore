@@ -1,0 +1,6 @@
+Vendor/
+Resources/
+FaceIDLocal.xcodeproj/
+DerivedData/
+release/
+.DS_Store

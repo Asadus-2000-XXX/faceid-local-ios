@@ -1,0 +1,39 @@
+name: FaceID Local iOS
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned libraries and models
+        run: bash ci/inputs.sh
+      - name: Generate Xcode project
+        run: |
+          if ! command -v xcodegen >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen; fi
+          xcodegen generate
+      - name: Build arm64 iPhone app
+        run: |
+          set -euo pipefail
+          xcodebuild -project FaceIDLocal.xcodeproj -scheme FaceIDLocal -sdk iphoneos -configuration Release -derivedDataPath DerivedData ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build > /tmp/faceid-xcode.log 2>&1 || { grep -E -B2 -A5 'error:|warning:|Undefined symbols|ld:' /tmp/faceid-xcode.log | tail -n 130; exit 1; }
+          mkdir -p release Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/FaceIDLocal.app Payload/
+          test "$(lipo -archs Payload/FaceIDLocal.app/FaceIDLocal)" = arm64
+          /usr/bin/ditto -c -k --keepParent Payload release/FaceID-Local-iOS-unsigned.ipa
+      - name: Validate 1M+ triangle binary GLB and IPA
+        run: |
+          mkdir -p /tmp/faceid-test
+          swiftc -O FaceIDLocal/DepthGeometry.swift FaceIDLocal/GLBWriter.swift ci/MeshSmoke.swift -o /tmp/faceid-test/mesh-test
+          /tmp/faceid-test/mesh-test /tmp/faceid-test/check.glb ci/test-texture.jpg
+          python3 ci/verify.py release/FaceID-Local-iOS-unsigned.ipa /tmp/faceid-test/check.glb
+          cd release
+          shasum -a 256 FaceID-Local-iOS-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FaceID-Local-iOS-unsigned
+          path: release/*
+          if-no-files-found: error
+          retention-days: 2

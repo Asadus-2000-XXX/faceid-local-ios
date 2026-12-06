@@ -1,0 +1,6 @@
+FaceID Local · Local iOS demo
+Dependencies and weight sources:
+OpenCV and OpenCV Zoo (https://opencv.org/license/ and https://github.com/opencv/opencv_zoo)
+YuNet and SFace ONNX weights: https://github.com/opencv/opencv_zoo
+anti-spoof-mn3 ONNX weights: Intel Open Model Zoo and https://github.com/kprokofi/light-weight-face-anti-spoofing
+No enrollment data, depth captures or user photos are bundled in this IPA.
