@@ -198,6 +198,7 @@ private struct CameraPage:View {
     let page:WorkPage
     let showExports:()->Void
     @State private var dense=false
+    @State private var preview=false
 
     var body:some View {
         VStack(spacing:0) {
@@ -252,9 +253,11 @@ private struct CameraPage:View {
                         Button("GLB saqlash"){app.exportMesh(dense:dense)}.buttonStyle(.borderedProminent)
                             .disabled(!app.scanDepthValid || app.busy)
                         Button("GLB fayllari",action:showExports).buttonStyle(.bordered)
+                        if app.meshPreview != nil {Button("3D ko‘rish") {preview=true}.buttonStyle(.bordered)}
                     }
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
         }.background(.background)
+         .sheet(isPresented:$preview) {if let payload=app.meshPreview {SurfacePreview(payload:payload)}}
     }
 }

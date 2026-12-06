@@ -117,9 +117,13 @@ final class DepthCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
                     let subtype=CMFormatDescriptionGetMediaSubType($0.formatDescription)
                     return subtype==kCVPixelFormatType_DepthFloat16 || subtype==kCVPixelFormatType_DepthFloat32
                 }.map { (format,$0) }
-            }.filter { (color,_) in
+            }.filter { (color,range) in
                 let size=CMVideoFormatDescriptionGetDimensions(color.formatDescription)
-                return max(size.width,size.height)<=4096 && min(size.width,size.height)>=480
+                let dep=CMVideoFormatDescriptionGetDimensions(range.formatDescription)
+                let rgbAspect=Double(max(size.width,size.height))/Double(max(1,min(size.width,size.height)))
+                let depthAspect=Double(max(dep.width,dep.height))/Double(max(1,min(dep.width,dep.height)))
+                return max(size.width,size.height)<=4096 && min(size.width,size.height)>=480 &&
+                    abs(rgbAspect-depthAspect)<0.11
             }
             func area(_ format:AVCaptureDevice.Format)->Int {
                 let d=CMVideoFormatDescriptionGetDimensions(format.formatDescription)

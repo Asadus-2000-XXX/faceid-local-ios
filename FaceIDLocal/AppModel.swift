@@ -23,6 +23,7 @@ final class AppModel: ObservableObject {
     @Published var exports=[ExportItem]()
     @Published var speak=true
     @Published var scanDepthValid=false
+    @Published var meshPreview: SurfacePreviewPayload?
     let capture=DepthCapture()
     private let jobs=DispatchQueue(label:"FaceID.local-files",qos:.userInitiated)
     private var vault:LocalGallery?
@@ -101,6 +102,7 @@ final class AppModel: ObservableObject {
         let work=WorkSession(purpose:purpose,generation:epoch,gallery:people)
         task=work
         marks=[];cameraInfo="";canTake=false;scanDepthValid=false
+        if purpose == .scan {meshPreview=nil}
         page=purpose
         status="Kamera ochilmoqda…"
         if purpose == .enroll {shots=[];poseIndex=0}
@@ -231,11 +233,17 @@ final class AppModel: ObservableObject {
                 jobs.async {
                     do {
                         let surface=try GLBWriter.buildSurface(depth:map,face:usable.0,faceCenter:usable.1,dense:request)
+                        let preview:FaceSurface
+                        if request {preview=try GLBWriter.buildSurface(depth:map,face:usable.0,faceCenter:usable.1,dense:false)}
+                        else {preview=surface}
                         let location=try Self.documents().appendingPathComponent("FaceID-"+String(UUID().uuidString.prefix(8))+".glb")
                         try GLBWriter.export(surface,texture:texture,dense:request,to:location)
                         DispatchQueue.main.async {
                             self.exports.insert(ExportItem(url:location,triangles:surface.triangles),at:0)
-                            if self.generation == work.generation {self.busy=false;self.status="GLB saqlandi."}
+                            if self.generation == work.generation {
+                                self.busy=false;self.meshPreview=SurfacePreviewPayload(surface:preview,jpeg:texture)
+                                self.status="GLB saqlandi."
+                            }
                         }
                     } catch {DispatchQueue.main.async {
                         if self.generation==work.generation {self.busy=false;self.status=error.localizedDescription}
