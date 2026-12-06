@@ -153,7 +153,7 @@ final class FaceMatcher {
 
     func evaluate(_ faces:[FIDFace],depth:DepthMap?,gallery:[LocalPerson],now:TimeInterval)->[FaceMark] {
         let previous=tracks.filter {now-$0.value.last<0.80}
-        let matches=faces.map {face in previous.filter {iou($0.value.box,face.bounds)>.26}.map(\.key)}
+        let matches=faces.map {face in previous.filter {iou($0.value.box,face.bounds)>0.26}.map(\.key)}
         var current=[Int:Track]()
         var marks=[FaceMark]()
         for (index,face) in faces.enumerated() {
