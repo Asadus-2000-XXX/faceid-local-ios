@@ -136,7 +136,7 @@ final class FaceMatcher {
     private func score(_ v:[Float],_ gallery:[LocalPerson])->(LocalPerson,Float,Float)? {
         var best:LocalPerson?;var top:Float = -2;var runner:Float = -2
         for p in gallery {
-            let values=p.features.map {Self.dot(v,$0)}.sorted(by:>)
+            let values=p.features.map {Self.dot(v,$0)}.sorted(by: >)
             guard let first=values.first else{continue}
             let score=values.count>1 ? first*0.70+values[1]*0.30:first
             if score>top {runner=top;top=score;best=p}

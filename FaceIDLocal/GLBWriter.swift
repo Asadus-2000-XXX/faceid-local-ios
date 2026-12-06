@@ -61,7 +61,7 @@ enum GLBWriter {
         var next=prior
         let box=g.photoBox
         let centerU=Float(box.midX), centerV=Float(box.midY)
-        let rx=max(.0001,Float(box.width)*.51),ry=max(.0001,Float(box.height)*.53)
+        let rx=max(0.0001,Float(box.width)*0.51),ry=max(0.0001,Float(box.height)*0.53)
         func index(_ u: Int,_ v: Int) -> Float {d.samples[v*d.width+u]}
         func triangle(_ a:UInt32,_ b:UInt32,_ c:UInt32) {
             guard a != bad,b != bad,c != bad else {return}
