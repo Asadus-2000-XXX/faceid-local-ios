@@ -18,6 +18,11 @@ final class HouseScanController:NSObject,ObservableObject,RoomCaptureViewDelegat
     private var finishPrompt=false
     private var generation=0
 
+    override init() {super.init()}
+    // RoomCaptureViewDelegate inherits NSCoding. Room scans are written explicitly to the Files output.
+    required init?(coder:NSCoder) {super.init()}
+    nonisolated func encode(with coder:NSCoder) {}
+
     static var supported:Bool {RoomCaptureSession.isSupported}
 
     func startRoom() {
