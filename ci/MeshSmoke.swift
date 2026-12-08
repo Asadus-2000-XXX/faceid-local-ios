@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreVideo
 import simd
 
 @main
@@ -43,7 +44,33 @@ enum MeshSmoke {
         let source=try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2]))
         try GLBWriter.export(dense,texture:source,dense:true,to:output)
         print("Measured \(measured.triangles) triangles, dense \(dense.triangles) triangles, synthetic fixture")
+        try verifyDepthReader()
         try verifyRoom(photo:URL(fileURLWithPath:CommandLine.arguments[2]),output:URL(fileURLWithPath:CommandLine.arguments[3]))
+    }
+
+    static func verifyDepthReader() throws {
+        func sample<T>(format: OSType, value: T) -> CVPixelBuffer {
+            var buffer: CVPixelBuffer?
+            precondition(CVPixelBufferCreate(kCFAllocatorDefault,16,16,format,nil,&buffer) == kCVReturnSuccess)
+            let plane = buffer!
+            precondition(CVPixelBufferLockBaseAddress(plane,[]) == kCVReturnSuccess)
+            let base = CVPixelBufferGetBaseAddress(plane)!
+            let stride = CVPixelBufferGetBytesPerRow(plane)
+            for y in 0..<16 { for x in 0..<16 {
+                base.storeBytes(of:value,toByteOffset:y * stride + x * MemoryLayout<T>.stride,as:T.self)
+            } }
+            CVPixelBufferUnlockBaseAddress(plane,[])
+            return plane
+        }
+        let raw = sample(format:kCVPixelFormatType_DepthFloat32,value:Float(2))
+        let single = sample(format:kCVPixelFormatType_OneComponent32Float,value:Float(2))
+        let half = sample(format:kCVPixelFormatType_OneComponent16Half,value:UInt16(0x4000))
+        let low = sample(format:kCVPixelFormatType_OneComponent8,value:UInt8(0))
+        for map in [raw,single,half] {
+            precondition(RoomDepthReader.read(map,confidence:nil)?.distance(at:SIMD2(0.5,0.5)) == 2)
+            precondition(RoomDepthReader.read(map,confidence:low) == nil)
+        }
+        print("Depth formats and optional confidence buffer passed")
     }
 
     static func verifyRoom(photo:URL,output:URL) throws {
@@ -73,7 +100,25 @@ enum MeshSmoke {
         precondition(passage.crossing(SIMD3(0.1,0,0.40),at:6,through:[door]))
         precondition(!passage.crossing(SIMD3(0.1,0,0.50),at:7,through:[door]))
         precondition(!passage.crossing(SIMD3(0.1,0,-0.50),at:8,through:[door]))
-        try RoomGLB.write(room,photos:frames,to:output,landmarks:[door,window])
-        print("Room RGB projection, depth occlusion, doorway crossing and texture smoke passed")
+        let furniture = [RoomOutline.Kind.cabinet,.bed,.sofa,.television].map {
+            RoomOutline(identifier:UUID(),kind:$0,transform:matrix_identity_float4x4,dimensions:SIMD3(0.8,1,0.3))
+        }
+        precondition(furniture.allSatisfy { $0.corners.count == 8 && $0.edges.count == 12 && !$0.portal })
+        let meshOnly = RoomMeshChunk(vertices:points,indices:[0,1,2,3,4,5])
+        let noDepth = RoomPhoto(jpeg:photo,position:.zero,forward:SIMD3(0,0,-1),view:matrix_identity_float4x4,
+                               focal:SIMD2(0.75,0.75),principal:SIMD2(0.5,0.5),depth:nil)
+        var live=TexturedRoom()
+        RoomTexturing.append(meshOnly,photos:[],to:&live)
+        precondition(live.triangles == 2 && live.groups[RoomTexturing.neutral]?.count == 30)
+        let estimated = RoomDepthFusion.rasterDepth(photo:noDepth,chunks:[meshOnly])
+        precondition(estimated?.distance(at:SIMD2(0.53,0.55)) == 2)
+        var withBackup=TexturedRoom()
+        RoomTexturing.append(meshOnly,photos:[noDepth.usingDepth(estimated!)],to:&withBackup)
+        precondition(withBackup.texturedTriangles == 1)
+        var rawSurface=RoomDepthFusion.MeasuredSurface()
+        precondition(rawSurface.add(photo:frames[1],id:1)?.texturedTriangles == 98)
+        precondition(rawSurface.add(photo:frames[1],id:1) == nil)
+        try RoomGLB.write(room,photos:frames,to:output,landmarks:[door,window] + furniture)
+        print("Room RGB, doorway, furniture, depth fallback and GLB smoke passed")
     }
 }

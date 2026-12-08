@@ -8,9 +8,9 @@ struct RoomDepthGrid: Sendable {
     let millimeters: [UInt16]
 
     func distance(at uv: SIMD2<Float>) -> Float? {
-        guard uv.x >= 0, uv.y >= 0, uv.x < 1, uv.y < 1 else { return nil }
-        let x = Int(uv.x * Float(width))
-        let y = Int(uv.y * Float(height))
+        guard width > 0, height > 0, uv.x >= 0, uv.y >= 0, uv.x < 1, uv.y < 1 else { return nil }
+        let x = min(width - 1, Int(uv.x * Float(width)))
+        let y = min(height - 1, Int(uv.y * Float(height)))
         let value = millimeters[y * width + x]
         return value == 0 ? nil : Float(value) / 1000
     }
@@ -23,7 +23,12 @@ struct RoomPhoto: Sendable {
     let view: simd_float4x4
     let focal: SIMD2<Float>
     let principal: SIMD2<Float>
-    let depth: RoomDepthGrid
+    let depth: RoomDepthGrid?
+
+    func usingDepth(_ newDepth: RoomDepthGrid) -> Self {
+        Self(jpeg: jpeg, position: position, forward: forward, view: view, focal: focal,
+             principal: principal, depth: newDepth)
+    }
 
     func projection(of point: SIMD3<Float>) -> SIMD3<Float> {
         let local = view * SIMD4(point, 1)
@@ -34,7 +39,7 @@ struct RoomPhoto: Sendable {
     func visibility(at sample: SIMD3<Float>, edge: Float) -> Float? {
         guard sample.z.isFinite, sample.z > 0.22, sample.z < 5,
               sample.x > edge, sample.y > edge, sample.x < 1 - edge, sample.y < 1 - edge,
-              let depth = depth.distance(at: SIMD2(sample.x, sample.y)) else { return nil }
+              let depth = depth?.distance(at: SIMD2(sample.x, sample.y)) else { return nil }
         let error = abs(depth - sample.z)
         guard error <= 0.045 + sample.z * 0.035 else { return nil }
         return error
@@ -65,7 +70,7 @@ enum RoomTexturing {
             let photo = photos[id]
             let displacement = center - photo.position
             let distance = simd_length(displacement)
-            guard distance < 6, simd_dot(displacement, photo.forward) > -0.7 else { return nil }
+            guard photo.depth != nil, distance < 6, simd_dot(displacement, photo.forward) > -0.7 else { return nil }
             let p = photo.projection(of: center)
             let offset = abs(p.x - 0.5) + abs(p.y - 0.5)
             return (id, distance + (p.z <= 0 || !offset.isFinite ? 6 : min(offset, 2) * 2.4))
@@ -136,7 +141,7 @@ enum RoomTexturing {
     private static func cornerError(_ sample: SIMD3<Float>, photo: RoomPhoto) -> Float? {
         guard sample.z > 0.22, sample.z < 5, sample.x > 0.012, sample.x < 0.988,
               sample.y > 0.012, sample.y < 0.988 else { return nil }
-        guard let depth = photo.depth.distance(at: SIMD2(sample.x, sample.y)) else { return -1 }
+        guard let depth = photo.depth?.distance(at: SIMD2(sample.x, sample.y)) else { return -1 }
         let error = abs(depth - sample.z)
         return error <= 0.055 + sample.z * 0.039 ? error : nil
     }

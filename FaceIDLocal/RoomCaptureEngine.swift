@@ -8,6 +8,7 @@ struct RoomCaptureStatus: Sendable {
     var triangleCount = 0
     var camera: SIMD3<Float>?
     var timestamp: TimeInterval = 0
+    var hasSensorDepth = false
     var message = ""
 }
 
@@ -30,6 +31,9 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
     private var dirty = Set<UUID>()
     private var renderedAt = [UUID: TimeInterval]()
     private var pendingRemovals = Set<UUID>()
+    private var rawSurface = RoomDepthFusion.MeasuredSurface()
+    private var rawPreviewIDs = [UUID]()
+    private var nextDepthRepair = 0
 
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -66,6 +70,8 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
             self.dirty.removeAll()
             self.renderedAt.removeAll()
             self.pendingRemovals.removeAll()
+            self.rawSurface = RoomDepthFusion.MeasuredSurface()
+            self.rawPreviewIDs.removeAll()
             if let directory = self.directory { try? FileManager.default.removeItem(at: directory) }
             self.directory = nil
         }
@@ -110,7 +116,9 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         guard active, frame.timestamp - lastReport >= 0.28 else { return }
         let delta = frame.timestamp - lastReport
         lastReport = frame.timestamp
-        var status = RoomCaptureStatus(photoCount: photos.count, triangleCount: triangles, timestamp: frame.timestamp)
+        if triangles == 0 { update(frame.anchors) }
+        var status = RoomCaptureStatus(photoCount: photos.count, triangleCount: max(triangles, rawSurface.room.triangles),
+                                       timestamp: frame.timestamp)
 
         switch frame.camera.trackingState {
         case .normal: break
@@ -138,24 +146,23 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         status.camera = position
         defer { updatePreview(near: position, at: frame.timestamp) }
 
-        guard let depth = frame.sceneDepth.flatMap(Self.copyDepth) else {
-            status.message = "LiDAR chuqurligi kutilmoqda."
-            statusChanged?(status)
-            return
-        }
+        let sensorDepth = frame.sceneDepth.flatMap(Self.copyDepth) ?? frame.smoothedSceneDepth.flatMap(Self.copyDepth)
+        status.hasSensorDepth = sensorDepth != nil
         let offsets: [Float] = [0.26, 0.5, 0.74]
-        let foreground = offsets.flatMap { x in offsets.compactMap { y in depth.distance(at: SIMD2(x, y)) } }.sorted()
-        let distance = foreground.dropFirst(foreground.count / 2).first
+        let foreground = offsets.flatMap { x in offsets.compactMap { y in sensorDepth?.distance(at: SIMD2(x, y)) } }.sorted()
+        let distance = foreground.dropFirst(foreground.count / 2).first ?? 1.2
 
+        if triangles < 40 && sensorDepth == nil {
+            status.message = "Rang olinmoqda. LiDAR to‘ri hali kelmadi."
+        }
+        if let light = frame.lightEstimate, light.ambientIntensity < 125 {
+            status.message = "Ranglar tiniq chiqishi uchun chiroq yoqing."
+        }
         if photos.count == Self.photoLimit {
-            status.message = "Rangli kadrlar chegarasiga yetdi. Shu qismni saqlang."
-        } else if tooFast || tooMuchRotation {
+            status.message = "Rangli kadrlar chegarasiga yetdi. Uyni saqlang."
+        } else if !photos.isEmpty && (tooFast || tooMuchRotation) {
             status.message = "Sekinroq yuring va telefonni asta buring."
-        } else if let light = frame.lightEstimate, light.ambientIntensity < 125 {
-            status.message = "Qorong‘i. Ranglar tiniq chiqishi uchun chiroq yoqing."
-        } else if foreground.count < 3 {
-            status.message = "Markazda chuqurlik kam. Sirtga yaqinlashib, boshqa burchakdan oling."
-        } else if frame.timestamp - lastPhoto >= 0.38, let distance, let directory,
+        } else if frame.timestamp - lastPhoto >= 0.38, let directory,
                   isNewView(position: position, forward: forward, distance: distance) {
             let source = CIImage(cvPixelBuffer: frame.capturedImage)
             let resize = min(1, 1920 / max(source.extent.width, source.extent.height))
@@ -169,22 +176,75 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
                 try jpeg.write(to: file, options: .completeFileProtectionUnlessOpen)
                 let size = camera.imageResolution
                 let k = camera.intrinsics
-                photos.append(RoomPhoto(jpeg: file, position: position, forward: forward,
-                                        view: camera.viewMatrix(for: .landscapeRight),
-                                        focal: SIMD2(k.columns.0.x / Float(size.width), k.columns.1.y / Float(size.height)),
-                                        principal: SIMD2(k.columns.2.x / Float(size.width), k.columns.2.y / Float(size.height)),
-                                        depth: depth))
+                let photo = RoomPhoto(jpeg: file, position: position, forward: forward,
+                                      view: camera.viewMatrix(for: .landscapeRight),
+                                      focal: SIMD2(k.columns.0.x / Float(size.width), k.columns.1.y / Float(size.height)),
+                                      principal: SIMD2(k.columns.2.x / Float(size.width), k.columns.2.y / Float(size.height)),
+                                      depth: sensorDepth)
+                if sensorDepth != nil, triangles < 40 {
+                    addRawPreview(photo, id: photos.count, retainsPreview: triangles < 40)
+                }
+                let completed = sensorDepth == nil ? (depthFromMesh(photo).map { photo.usingDepth($0) } ?? photo) : photo
+                photos.append(completed)
                 lastPhoto = frame.timestamp
                 status.photoCount = photos.count
-                for (id, anchor) in self.anchors {
-                    let p = anchor.transform.columns.3
-                    if simd_distance(position, SIMD3(p.x, p.y, p.z)) < 3.3 { dirty.insert(id) }
-                }
+                status.triangleCount = max(triangles, rawSurface.room.triangles)
+                dirtyNearby(position)
             } catch {
                 status.message = "Rangli kadr yozilmadi. Telefon xotirasida bo‘sh joyni tekshiring."
             }
         }
+        if triangles >= 40 {
+            if !rawPreviewIDs.isEmpty {
+                previewChanged?([], rawPreviewIDs)
+                rawPreviewIDs.removeAll()
+            }
+            if photos.count > 0, nextDepthRepair < photos.count {
+                let index = nextDepthRepair
+                nextDepthRepair += 1
+                let photo = photos[index]
+                if photo.depth == nil, let depth = depthFromMesh(photo) {
+                    photos[index] = photo.usingDepth(depth)
+                    dirtyNearby(photo.position)
+                }
+            }
+        }
         statusChanged?(status)
+    }
+
+    private func addRawPreview(_ photo: RoomPhoto, id: Int, retainsPreview: Bool) {
+        if let surface = rawSurface.add(photo: photo, id: id), retainsPreview {
+            let uuid = UUID()
+            rawPreviewIDs.append(uuid)
+            previewChanged?([LiveRoomPart(id: uuid, room: surface, photos: photos + [photo])], [])
+        }
+    }
+
+    private func dirtyNearby(_ position: SIMD3<Float>) {
+        for (id, anchor) in anchors {
+            let p = anchor.transform.columns.3
+            if simd_distance(position, SIMD3(p.x, p.y, p.z)) < 3.8 { dirty.insert(id) }
+        }
+    }
+
+    private struct LocatedMesh {
+        let center: SIMD3<Float>
+        let chunk: RoomMeshChunk
+    }
+
+    private static func location(_ anchor: ARMeshAnchor) -> SIMD3<Float> {
+        let t = anchor.transform.columns.3
+        return SIMD3(t.x, t.y, t.z)
+    }
+
+    private func depthFromMesh(_ photo: RoomPhoto) -> RoomDepthGrid? {
+        let nearby = anchors.values.compactMap { anchor -> (ARMeshAnchor, Float)? in
+            let offset = Self.location(anchor) - photo.position
+            let d = simd_length_squared(offset)
+            return d < 34 && simd_dot(offset, photo.forward) > -0.65 ? (anchor, d) : nil
+        }.sorted { $0.1 < $1.1 }.prefix(20)
+        let chunks = nearby.compactMap { Self.copyMesh($0.0) }
+        return RoomDepthFusion.rasterDepth(photo: photo, chunks: chunks)
     }
 
     private func isNewView(position: SIMD3<Float>, forward: SIMD3<Float>, distance: Float) -> Bool {
@@ -195,34 +255,11 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
     }
 
     private static func copyDepth(_ data: ARDepthData) -> RoomDepthGrid? {
-        let depth = data.depthMap
-        guard let confidence = data.confidenceMap,
-              CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32,
-              CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8 else { return nil }
-        guard CVPixelBufferLockBaseAddress(depth, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
-        guard CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
-        let width = CVPixelBufferGetWidth(depth), height = CVPixelBufferGetHeight(depth)
-        guard CVPixelBufferGetWidth(confidence) == width, CVPixelBufferGetHeight(confidence) == height,
-              let depthBase = CVPixelBufferGetBaseAddress(depth), let confidenceBase = CVPixelBufferGetBaseAddress(confidence) else { return nil }
-        let depthStride = CVPixelBufferGetBytesPerRow(depth), confidenceStride = CVPixelBufferGetBytesPerRow(confidence)
-        var values = [UInt16](repeating: 0, count: height * width)
-        for y in 0..<height {
-            let depths = depthBase.advanced(by: y * depthStride).assumingMemoryBound(to: Float32.self)
-            let grades = confidenceBase.advanced(by: y * confidenceStride).assumingMemoryBound(to: UInt8.self)
-            for x in 0..<width {
-                let z = depths[x]
-                if grades[x] >= 1, z.isFinite, z >= 0.22, z <= 5 {
-                    values[y * width + x] = UInt16(z * 1000)
-                }
-            }
-        }
-        return RoomDepthGrid(width: width, height: height, millimeters: values)
+        RoomDepthReader.read(data.depthMap, confidence: data.confidenceMap)
     }
 
     private func updatePreview(near camera: SIMD3<Float>, at time: TimeInterval) {
-        guard !previewBusy, time - lastPreview >= 0.40, !photos.isEmpty else { return }
+        guard !previewBusy, time - lastPreview >= 0.40 else { return }
         let candidates = dirty.compactMap { id -> (ARMeshAnchor, TimeInterval, Float)? in
             guard let anchor = anchors[id] else { return nil }
             let p = anchor.transform.columns.3
@@ -272,20 +309,37 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
             self.active = false
             do {
                 let mesh = self.anchors.values.sorted { $0.identifier.uuidString < $1.identifier.uuidString }
-                var room = TexturedRoom()
-                for (i, anchor) in mesh.enumerated() {
-                    guard room.triangles < RoomTexturing.triangleLimit else { break }
-                    if let chunk = Self.copyMesh(anchor) {
-                        RoomTexturing.append(chunk, photos: self.photos, to: &room)
+                    .compactMap { anchor in Self.copyMesh(anchor).map { LocatedMesh(center: Self.location(anchor), chunk: $0) } }
+                var photos = self.photos
+                if self.triangles >= 40 {
+                    for i in photos.indices where photos[i].depth == nil {
+                        let photo = photos[i]
+                        let nearby = mesh.compactMap { item -> (RoomMeshChunk, Float)? in
+                            let vector = item.center - photo.position
+                            let square = simd_length_squared(vector)
+                            return square < 36 && simd_dot(vector, photo.forward) > -0.75 ? (item.chunk, square) : nil
+                        }.sorted { $0.1 < $1.1 }.prefix(30)
+                        if let depth = RoomDepthFusion.rasterDepth(photo: photo, chunks: nearby.map({ $0.0 })) {
+                            photos[i] = photo.usingDepth(depth)
+                        }
                     }
-                    if i % 5 == 0 { progress(0.9 * Double(i + 1) / Double(mesh.count)) }
+                }
+                progress(0.16)
+                var room = TexturedRoom()
+                for (i, item) in mesh.enumerated() {
+                    guard room.triangles < RoomTexturing.triangleLimit else { break }
+                    RoomTexturing.append(item.chunk, photos: photos, to: &room)
+                    if i % 5 == 0 { progress(0.16 + 0.74 * Double(i + 1) / Double(mesh.count)) }
+                }
+                if (room.triangles < 40 || room.texturedTriangles == 0), self.rawSurface.room.triangles >= 40 {
+                    room = self.rawSurface.room
                 }
                 guard room.triangles >= 40 else { throw RoomScanError.noMesh }
                 guard room.texturedTriangles > 0 else { throw RoomScanError.noColor }
                 progress(0.94)
                 let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let url = documents.appendingPathComponent("Uy-rangli-" + UUID().uuidString.prefix(8) + ".glb")
-                try RoomGLB.write(room, photos: self.photos, to: url, landmarks: landmarks)
+                try RoomGLB.write(room, photos: photos, to: url, landmarks: landmarks)
                 completion(.success(RoomScanReport(file: url, triangles: room.triangles, textured: room.texturedTriangles,
                                                    clipped: room.triangles == RoomTexturing.triangleLimit && self.triangles > room.triangles)))
             } catch {

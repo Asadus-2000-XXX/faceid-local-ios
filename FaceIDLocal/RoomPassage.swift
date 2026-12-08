@@ -3,14 +3,27 @@ import simd
 
 struct RoomOutline: Sendable {
     enum Kind: String, Sendable {
-        case wall, door, window, opening, object
+        case wall, door, window, opening, cabinet, bed, sofa, television, table, chair
+
+        var furniture: Bool {
+            switch self {
+            case .cabinet, .bed, .sofa, .television, .table, .chair: true
+            default: false
+            }
+        }
 
         var label: String? {
             switch self {
             case .door: "Eshik"
             case .window: "Deraza"
             case .opening: "O‘tish joyi"
-            default: nil
+            case .cabinet: "Shkaf"
+            case .bed: "Karavot"
+            case .sofa: "Divan"
+            case .television: "Televizor"
+            case .table: "Stol"
+            case .chair: "Stul"
+            case .wall: nil
             }
         }
     }
@@ -27,13 +40,23 @@ struct RoomOutline: Sendable {
 
     var portal: Bool { kind == .door || kind == .opening }
 
+    private static let rectangle = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    private static let box = rectangle + [(4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+
+    var edges: [(Int, Int)] { kind.furniture ? Self.box : Self.rectangle }
+
     var corners: [SIMD3<Float>] {
         let x = dimensions.x / 2, y = dimensions.y / 2
-        return [point(-x, -y), point(x, -y), point(x, y), point(-x, y)]
+        func face(_ z: Float) -> [SIMD3<Float>] {
+            [point(-x, -y, z), point(x, -y, z), point(x, y, z), point(-x, y, z)]
+        }
+        guard kind.furniture else { return face(0) }
+        let z = max(0.015, dimensions.z / 2)
+        return face(-z) + face(z)
     }
 
-    private func point(_ x: Float, _ y: Float) -> SIMD3<Float> {
-        let p = transform * SIMD4(x, y, 0, 1)
+    private func point(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> {
+        let p = transform * SIMD4(x, y, z, 1)
         return SIMD3(p.x, p.y, p.z)
     }
 

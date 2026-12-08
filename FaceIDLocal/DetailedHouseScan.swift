@@ -10,8 +10,9 @@ final class DetailedHouseController: ObservableObject {
     enum Phase: Equatable { case ready, requesting, scanning, paused, exporting, saved }
 
     static var supported: Bool {
-        ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) &&
-        ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
+        ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) ||
+        ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) ||
+        ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth)
     }
 
     @Published private(set) var phase = Phase.ready
@@ -29,6 +30,9 @@ final class DetailedHouseController: ObservableObject {
     private var layout: RoomCaptureSession?
     private var layoutRunning = false
     private var layoutStopping = false
+    private var layoutSuspended = false
+    private var geometryMissingSince: TimeInterval?
+    private var triedRecovery = false
     private var current = [RoomOutline]()
     private var completed = [RoomOutline]()
     private var doorways = RoomPassage()
@@ -68,7 +72,7 @@ final class DetailedHouseController: ObservableObject {
         }
     }
 
-    var canSave: Bool { status.triangleCount >= 40 && status.photoCount >= 2 }
+    var canSave: Bool { status.triangleCount >= 40 && status.photoCount > 0 }
 
     func start() {
         guard phase == .ready, Self.supported else { return }
@@ -98,20 +102,31 @@ final class DetailedHouseController: ObservableObject {
     }
 
     private func run(reset: Bool) {
-        let configuration = ARWorldTrackingConfiguration()
-        configuration.sceneReconstruction = .mesh
-        configuration.frameSemantics = [.sceneDepth]
-        configuration.planeDetection = []
-        configuration.worldAlignment = .gravity
         if !reset { engine.setActive(true) }
-        session.run(configuration, options: reset ? [.resetTracking, .removeExistingAnchors] : [])
+        runTracking(reset: reset)
         phase = .scanning
         message = ""
+        geometryMissingSince = nil
         startLayout()
     }
 
+    private func runTracking(reset: Bool) {
+        let configuration = ARWorldTrackingConfiguration()
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) { configuration.sceneReconstruction = .mesh }
+        let both: ARConfiguration.FrameSemantics = [.sceneDepth, .smoothedSceneDepth]
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(both) { configuration.frameSemantics = both }
+        else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { configuration.frameSemantics = .sceneDepth }
+        else if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
+            configuration.frameSemantics = .smoothedSceneDepth
+        }
+        configuration.planeDetection = []
+        configuration.worldAlignment = .gravity
+        session.run(configuration, options: reset ? [.resetTracking, .removeExistingAnchors] : [])
+    }
+
     private func startLayout() {
-        guard !closed, phase == .scanning, RoomCaptureSession.isSupported, !layoutRunning, !layoutStopping else { return }
+        guard !closed, phase == .scanning, RoomCaptureSession.isSupported,
+              !layoutRunning, !layoutStopping, !layoutSuspended else { return }
         if layout == nil {
             let room = RoomCaptureSession(arSession: session)
             room.delegate = layoutDelegate
@@ -153,6 +168,22 @@ final class DetailedHouseController: ObservableObject {
         guard let position = status.camera else {
             doorways.resetApproaches()
             return
+        }
+        if status.triangleCount > 0 || status.hasSensorDepth {
+            geometryMissingSince = nil
+            if layoutSuspended {
+                layoutSuspended = false
+                startLayout()
+            }
+        } else {
+            let since = geometryMissingSince ?? status.timestamp
+            geometryMissingSince = since
+            if !triedRecovery && status.timestamp - since > 6 {
+                triedRecovery = true
+                layoutSuspended = true
+                stopLayout()
+                runTracking(reset: false)
+            }
         }
         if layoutRunning && !layoutStopping && doorways.crossing(position, at: status.timestamp, through: outlines) {
             lastCrossing = status.timestamp
@@ -315,7 +346,7 @@ struct DetailedHouseScan: View {
                     Spacer()
                     Text("\(controller.status.photoCount) kadr").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                LiveRoomPanel(model: controller.liveModel, height: 151)
+                LiveRoomPanel(model: controller.liveModel, height: 151, placeholder: modelStatus)
                 HStack {
                     if controller.phase == .paused {
                         Button("Davom etish") { controller.resume() }.buttonStyle(.bordered)
@@ -329,6 +360,12 @@ struct DetailedHouseScan: View {
                 }
             }.padding(14).background(Color(uiColor: .systemBackground))
         }
+    }
+
+    private var modelStatus: String {
+        if controller.status.triangleCount > 0 { return "O‘lchangan sirtlar chizilmoqda" }
+        if controller.status.photoCount > 0 { return "Rangli kadrlar olindi. LiDAR sirtlari hali kelmadi." }
+        return "Kamera va LiDAR tayyorlanmoqda"
     }
 
     private var exportView: some View {
@@ -368,6 +405,7 @@ struct DetailedHouseScan: View {
 private struct LiveRoomPanel: View {
     @ObservedObject var model: LiveRoomModel
     let height: CGFloat
+    var placeholder = "3D model tayyorlanmoqda"
 
     var body: some View {
         ZStack {
@@ -376,7 +414,7 @@ private struct LiveRoomPanel: View {
                 SceneView(scene: model.scene, pointOfView: model.camera, preferredFramesPerSecond: 30)
                     .accessibilityLabel("Skan qilingan rangli model")
             } else {
-                Label("Kamerani pol yoki devorga qarating", systemImage: "viewfinder")
+                Label(placeholder, systemImage: "viewfinder")
                     .font(.footnote).foregroundStyle(.white.opacity(0.84))
                     .multilineTextAlignment(.center).padding()
             }

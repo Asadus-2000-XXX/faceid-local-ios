@@ -165,7 +165,7 @@ final class RoomCameraDisplay: UIView {
             shape.shadowRadius = 1.1
             layer.addSublayer(shape)
         }
-        for _ in 0..<5 {
+        for _ in 0..<8 {
             let label = UILabel()
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             label.textColor = .white
@@ -232,8 +232,7 @@ final class RoomCameraDisplay: UIView {
             let points = shape.corners
             let depths = points.map { simd_dot($0 - eye, forward) }
             let path = shape.kind == .wall ? walls : features
-            for index in 0..<4 {
-                let next = (index + 1) % 4
+            for (index, next) in shape.edges {
                 let a = depths[index], b = depths[next]
                 let near: Float = 0.11
                 if a < near, b < near { continue }
