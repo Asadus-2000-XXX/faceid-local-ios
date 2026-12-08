@@ -13,13 +13,15 @@ struct RoomModelPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: RoomPreviewScene?
     @State private var error: String?
+    @State private var inside = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if let model {
-                    SceneView(scene: model.scene, pointOfView: model.camera, options: [.allowsCameraControl])
-                        .accessibilityLabel("Rangli uy modeli")
+                    SceneView(scene: model.scene, pointOfView: inside ? model.insideCamera : model.camera,
+                              options: [.allowsCameraControl])
+                        .id(inside).accessibilityLabel("Rangli uy modeli")
                 } else if let error {
                     ContentUnavailableView("Model ochilmadi", systemImage: "cube",
                                            description: Text(error))
@@ -29,7 +31,12 @@ struct RoomModelPreview: View {
             }
             .navigationTitle("Rangli uy modeli")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Yopish") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if model != nil { Button(inside ? "Tashqaridan" : "Ichkaridan") { inside.toggle() } }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Yopish") { dismiss() } }
+            }
         }
         .task(id: file) {
             let job = Task.detached(priority: .userInitiated) { try RoomPreviewScene.load(file) }
@@ -46,6 +53,7 @@ struct RoomModelPreview: View {
 private struct RoomPreviewScene: @unchecked Sendable {
     let scene: SCNScene
     let camera: SCNNode
+    let insideCamera: SCNNode
 
     private struct Header: Decodable {
         struct Mesh: Decodable { let primitives: [Primitive] }
@@ -119,44 +127,16 @@ private struct RoomPreviewScene: @unchecked Sendable {
             upper = simd_max(upper, SIMD3(maximum[0], maximum[1], maximum[2]))
             let vertices = try viewData(accessor.bufferView)
             guard vertices.count == accessor.count * 20 else { throw RoomScanError.invalidModel }
-            let positions = SCNGeometrySource(data: vertices, semantic: .vertex, vectorCount: accessor.count,
-                                              usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4,
-                                              dataOffset: 0, dataStride: 20)
-            let uv = SCNGeometrySource(data: vertices, semantic: .texcoord, vectorCount: accessor.count,
-                                       usesFloatComponents: true, componentsPerVector: 2, bytesPerComponent: 4,
-                                       dataOffset: 12, dataStride: 20)
-            var indices = Data(count: accessor.count * 4)
-            indices.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
-                let buffer = raw.bindMemory(to: UInt32.self)
-                for i in 0..<buffer.count { buffer[i] = UInt32(i) }
-            }
-            let element = SCNGeometryElement(data: indices, primitiveType: .triangles,
-                                             primitiveCount: accessor.count / 3, bytesPerIndex: 4)
-            let geometry = SCNGeometry(sources: [positions, uv], elements: [element])
-            let material = SCNMaterial()
-            material.lightingModel = .constant
-            material.isDoubleSided = true
-            material.diffuse.contents = UIColor(white: 0.35, alpha: 1)
+            var image: CGImage?
             if let id = header.materials[primitive.material].pbrMetallicRoughness.baseColorTexture?.index,
                let textures = header.textures, textures.indices.contains(id),
                let images = header.images, images.indices.contains(textures[id].source) {
                 let texture = try viewData(images[textures[id].source].bufferView)
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxTexture,
-                    kCGImageSourceShouldCacheImmediately: true
-                ]
-                if let source = CGImageSourceCreateWithData(texture as CFData, nil),
-                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                    material.diffuse.contents = image
-                    var flip = SCNMatrix4MakeScale(1, -1, 1)
-                    flip.m42 = 1
-                    material.diffuse.contentsTransform = flip
-                    material.diffuse.wrapS = .clamp
-                    material.diffuse.wrapT = .clamp
+                if let source = CGImageSourceCreateWithData(texture as CFData, nil) {
+                    image = RoomMeshRendering.thumbnail(source, maxSize: maxTexture)
                 }
             }
-            geometry.materials = [material]
+            let geometry = RoomMeshRendering.geometry(vertices, count: accessor.count, material: RoomMeshRendering.material(image: image))
             scene.rootNode.addChildNode(SCNNode(geometry: geometry))
         }
         let center = (lower + upper) / 2
@@ -170,6 +150,13 @@ private struct RoomPreviewScene: @unchecked Sendable {
         camera.position = SCNVector3(position.x, position.y, position.z)
         camera.look(at: SCNVector3(center.x, center.y, center.z))
         scene.rootNode.addChildNode(camera)
-        return Self(scene: scene, camera: camera)
+        let inside = SCNNode()
+        inside.camera = SCNCamera()
+        inside.camera?.zNear = 0.025
+        inside.camera?.zFar = Double(radius * 12 + 8)
+        inside.camera?.fieldOfView = 68
+        inside.look(at: SCNVector3(0, 0, -1))
+        scene.rootNode.addChildNode(inside)
+        return Self(scene: scene, camera: camera, insideCamera: inside)
     }
 }

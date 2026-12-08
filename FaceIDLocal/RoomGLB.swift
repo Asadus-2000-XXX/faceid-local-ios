@@ -2,12 +2,14 @@ import Foundation
 
 enum RoomScanError: LocalizedError {
     case noMesh
+    case noColor
     case invalidModel
     case fileUnavailable
 
     var errorDescription: String? {
         switch self {
         case .noMesh: "Yetarli chuqurlik to‘planmadi. Devor va buyumlarni sekinroq, yaqindan yana skan qiling."
+        case .noColor: "Rang chuqurlik bilan mos kelmadi. Yorug‘likni oshirib, bir nechta yaqin rakurs oling."
         case .invalidModel: "Bu rangli uy modeli ochilmadi."
         case .fileUnavailable: "Fayl yaratilmadi. Bo‘sh joyni tekshiring."
         }
@@ -15,7 +17,7 @@ enum RoomScanError: LocalizedError {
 }
 
 enum RoomGLB {
-    static func write(_ room: TexturedRoom, photos: [RoomPhoto], to file: URL) throws {
+    static func write(_ room: TexturedRoom, photos: [RoomPhoto], to file: URL, landmarks: [RoomOutline] = []) throws {
         guard room.triangles > 0 else { throw RoomScanError.noMesh }
         let staged = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".tmp")
         guard FileManager.default.createFile(atPath: staged.path, contents: nil,
@@ -77,10 +79,19 @@ enum RoomGLB {
             }
             images.append(["bufferView": view(size), "mimeType": "image/jpeg"])
         }
+        var metadata: [String: Any] = [
+            "scan": "textured LiDAR scene", "triangles": room.triangles, "texturedTriangles": room.texturedTriangles
+        ]
+        if !landmarks.isEmpty {
+            metadata["landmarks"] = landmarks.map { item -> [String: Any] in
+                let world = item.transform
+                let columns = [world.columns.0, world.columns.1, world.columns.2, world.columns.3]
+                return ["kind": item.kind.rawValue, "transform": columns.flatMap { [$0.x, $0.y, $0.z, $0.w] },
+                        "dimensionsMeters": [item.dimensions.x, item.dimensions.y, item.dimensions.z]]
+            }
+        }
         var gltf: [String: Any] = [
-            "asset": ["version": "2.0", "generator": "FaceID Local",
-                      "extras": ["scan": "textured LiDAR scene", "triangles": room.triangles,
-                                 "texturedTriangles": room.texturedTriangles]],
+            "asset": ["version": "2.0", "generator": "FaceID Local", "extras": metadata],
             "extensionsUsed": ["KHR_materials_unlit"], "scene": 0, "scenes": [["nodes": [0]]],
             "nodes": [["mesh": 0]], "meshes": [["primitives": primitives]],
             "buffers": [["byteLength": offset]], "bufferViews": views,

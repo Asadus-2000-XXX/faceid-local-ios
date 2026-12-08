@@ -1,44 +1,13 @@
 import ARKit
 import CoreImage
 import Foundation
-
-enum RoomGuide: Int, CaseIterable {
-    case walls, floor, ceiling, details
-
-    var title: String {
-        switch self {
-        case .walls: "Devorlar"
-        case .floor: "Pol"
-        case .ceiling: "Shift"
-        case .details: "Detallar"
-        }
-    }
-
-    var instruction: String {
-        switch self {
-        case .walls: "Xona bo‘ylab yuring. Devor, burchak va eshiklarni ikki tomondan ko‘rsating."
-        case .floor: "Kamerani pastga tuting. Pol va gilamni sekin, ustma-ust kadrlar bilan oling."
-        case .ceiling: "Kamerani yuqoriga tuting. Shift va yuqori burchaklardan asta o‘ting."
-        case .details: "Gilam naqshi, mebel va tokchalarga 40–120 sm yaqinlashib, ikki tomondan sekin skan qiling."
-        }
-    }
-
-    func matches(direction: SIMD3<Float>, distance: Float) -> Bool {
-        switch self {
-        case .walls: abs(direction.y) < 0.55
-        case .floor: direction.y < -0.28
-        case .ceiling: direction.y > 0.28
-        case .details: (0.35...1.45).contains(distance)
-        }
-    }
-}
+import simd
 
 struct RoomCaptureStatus: Sendable {
     var photoCount = 0
     var triangleCount = 0
-    var guideFrames = 0
-    var tiles = [Bool](repeating: false, count: 9)
-    var distance: Float?
+    var camera: SIMD3<Float>?
+    var timestamp: TimeInterval = 0
     var message = ""
 }
 
@@ -54,6 +23,13 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
     let queue = DispatchQueue(label: "FaceID.room-capture", qos: .userInitiated)
     var statusChanged: (@Sendable (RoomCaptureStatus) -> Void)?
     var interrupted: (@Sendable (String) -> Void)?
+    var previewChanged: (@Sendable ([LiveRoomPart], [UUID]) -> Void)?
+    private let previewQueue = DispatchQueue(label: "FaceID.room-preview", qos: .userInitiated)
+    private var previewBusy = false
+    private var lastPreview: TimeInterval = 0
+    private var dirty = Set<UUID>()
+    private var renderedAt = [UUID: TimeInterval]()
+    private var pendingRemovals = Set<UUID>()
 
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -61,8 +37,6 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
     private var photos = [RoomPhoto]()
     private var anchors = [UUID: ARMeshAnchor]()
     private var triangles = 0
-    private var guide = RoomGuide.walls
-    private var guideFrames = 0
     private var active = false
     private var lastReport: TimeInterval = 0
     private var lastPhoto: TimeInterval = 0
@@ -84,18 +58,14 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         }
     }
 
-    func setGuide(_ guide: RoomGuide) {
-        queue.async {
-            self.guide = guide
-            self.guideFrames = 0
-        }
-    }
-
     func close() {
         queue.async {
             self.active = false
             self.photos.removeAll()
             self.anchors.removeAll()
+            self.dirty.removeAll()
+            self.renderedAt.removeAll()
+            self.pendingRemovals.removeAll()
             if let directory = self.directory { try? FileManager.default.removeItem(at: directory) }
             self.directory = nil
         }
@@ -106,7 +76,12 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
 
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         for a in anchors {
-            if let removed = self.anchors.removeValue(forKey: a.identifier) { triangles -= removed.geometry.faces.count }
+            if let removed = self.anchors.removeValue(forKey: a.identifier) {
+                triangles -= removed.geometry.faces.count
+                pendingRemovals.insert(a.identifier)
+                renderedAt.removeValue(forKey: a.identifier)
+                dirty.remove(a.identifier)
+            }
         }
     }
 
@@ -114,6 +89,8 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         for case let anchor as ARMeshAnchor in anchors {
             triangles += anchor.geometry.faces.count - (self.anchors[anchor.identifier]?.geometry.faces.count ?? 0)
             self.anchors[anchor.identifier] = anchor
+            pendingRemovals.remove(anchor.identifier)
+            dirty.insert(anchor.identifier)
         }
     }
 
@@ -121,6 +98,8 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         active = false
         interrupted?("LiDAR seansi to‘xtadi. " + error.localizedDescription)
     }
+
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
 
     func sessionWasInterrupted(_ session: ARSession) {
         active = false
@@ -131,7 +110,7 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         guard active, frame.timestamp - lastReport >= 0.28 else { return }
         let delta = frame.timestamp - lastReport
         lastReport = frame.timestamp
-        var status = RoomCaptureStatus(photoCount: photos.count, triangleCount: triangles, guideFrames: guideFrames)
+        var status = RoomCaptureStatus(photoCount: photos.count, triangleCount: triangles, timestamp: frame.timestamp)
 
         switch frame.camera.trackingState {
         case .normal: break
@@ -156,30 +135,17 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         let tooMuchRotation = lastDirection.map { simd_dot(forward, $0) < cos(min(1.4, Float(delta) * 1.3)) } ?? false
         lastPosition = position
         lastDirection = forward
+        status.camera = position
+        defer { updatePreview(near: position, at: frame.timestamp) }
 
         guard let depth = frame.sceneDepth.flatMap(Self.copyDepth) else {
             status.message = "LiDAR chuqurligi kutilmoqda."
             statusChanged?(status)
             return
         }
-        // The capture view is portrait; rotate the native landscape image's 3×3 quality samples into screen order.
-        var centers = [Float]()
-        for row in 0..<3 {
-            for col in 0..<3 {
-                var samples = [Float]()
-                for dy in [-0.06 as Float, 0, 0.06] {
-                    for dx in [-0.06 as Float, 0, 0.06] {
-                        let x = (Float(row) + 0.5) / 3 + dy
-                        let y = 1 - (Float(col) + 0.5) / 3 - dx
-                        if let z = depth.distance(at: SIMD2(x, y)) { samples.append(z) }
-                    }
-                }
-                status.tiles[row * 3 + col] = samples.count >= 5
-                if row == 1 && col == 1 { centers = samples }
-            }
-        }
-        let distance = centers.sorted().dropFirst(centers.count / 2).first
-        status.distance = distance
+        let offsets: [Float] = [0.26, 0.5, 0.74]
+        let foreground = offsets.flatMap { x in offsets.compactMap { y in depth.distance(at: SIMD2(x, y)) } }.sorted()
+        let distance = foreground.dropFirst(foreground.count / 2).first
 
         if photos.count == Self.photoLimit {
             status.message = "Rangli kadrlar chegarasiga yetdi. Shu qismni saqlang."
@@ -187,7 +153,7 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
             status.message = "Sekinroq yuring va telefonni asta buring."
         } else if let light = frame.lightEstimate, light.ambientIntensity < 125 {
             status.message = "Qorong‘i. Ranglar tiniq chiqishi uchun chiroq yoqing."
-        } else if status.tiles.filter({ $0 }).count < 2 || distance == nil {
+        } else if foreground.count < 3 {
             status.message = "Markazda chuqurlik kam. Sirtga yaqinlashib, boshqa burchakdan oling."
         } else if frame.timestamp - lastPhoto >= 0.38, let distance, let directory,
                   isNewView(position: position, forward: forward, distance: distance) {
@@ -209,9 +175,11 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
                                         principal: SIMD2(k.columns.2.x / Float(size.width), k.columns.2.y / Float(size.height)),
                                         depth: depth))
                 lastPhoto = frame.timestamp
-                if guide.matches(direction: forward, distance: distance) { guideFrames += 1 }
                 status.photoCount = photos.count
-                status.guideFrames = guideFrames
+                for (id, anchor) in self.anchors {
+                    let p = anchor.transform.columns.3
+                    if simd_distance(position, SIMD3(p.x, p.y, p.z)) < 3.3 { dirty.insert(id) }
+                }
             } catch {
                 status.message = "Rangli kadr yozilmadi. Telefon xotirasida bo‘sh joyni tekshiring."
             }
@@ -220,9 +188,9 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
     }
 
     private func isNewView(position: SIMD3<Float>, forward: SIMD3<Float>, distance: Float) -> Bool {
-        let spacing = max(0.12, min(0.34, distance * 0.15))
+        let spacing = max(0.10, min(0.30, distance * 0.13))
         return !photos.contains {
-            simd_length_squared($0.position - position) < spacing * spacing && simd_dot($0.forward, forward) > 0.960
+            simd_length_squared($0.position - position) < spacing * spacing && simd_dot($0.forward, forward) > 0.971
         }
     }
 
@@ -253,7 +221,50 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
         return RoomDepthGrid(width: width, height: height, millimeters: values)
     }
 
+    private func updatePreview(near camera: SIMD3<Float>, at time: TimeInterval) {
+        guard !previewBusy, time - lastPreview >= 0.40, !photos.isEmpty else { return }
+        let candidates = dirty.compactMap { id -> (ARMeshAnchor, TimeInterval, Float)? in
+            guard let anchor = anchors[id] else { return nil }
+            let p = anchor.transform.columns.3
+            return (anchor, renderedAt[id] ?? -.infinity, simd_distance(camera, SIMD3(p.x, p.y, p.z)))
+        }.sorted {
+            if $0.1 == $1.1 { return $0.2 < $1.2 }
+            return $0.1 < $1.1
+        }.prefix(3)
+        let jobs = candidates.compactMap { candidate -> (UUID, RoomMeshChunk)? in
+            let id = candidate.0.identifier
+            dirty.remove(id)
+            renderedAt[id] = time
+            guard let chunk = Self.copyMesh(candidate.0) else { return nil }
+            return (id, chunk)
+        }
+        let removed = Array(pendingRemovals)
+        pendingRemovals.removeAll()
+        guard !jobs.isEmpty || !removed.isEmpty else { return }
+        lastPreview = time
+        previewBusy = true
+        let photos = self.photos
+        previewQueue.async {
+            let parts = jobs.map { id, chunk in
+                var room = TexturedRoom()
+                RoomTexturing.append(chunk, photos: photos, to: &room, candidateLimit: 18, hideCeilingAbove: camera.y + 0.38)
+                return LiveRoomPart(id: id, room: room, photos: photos)
+            }
+            self.queue.async {
+                self.previewBusy = false
+                guard self.active else {
+                    for (id, _) in jobs where self.anchors[id] != nil { self.dirty.insert(id) }
+                    self.pendingRemovals.formUnion(removed)
+                    return
+                }
+                self.previewChanged?(parts.filter { self.anchors[$0.id] != nil },
+                                     removed.filter { self.anchors[$0] == nil })
+            }
+        }
+    }
+
     func export(
+        landmarks: [RoomOutline],
         progress: @escaping @Sendable (Double) -> Void,
         completion: @escaping @Sendable (Result<RoomScanReport, Error>) -> Void
     ) {
@@ -270,10 +281,11 @@ final class RoomCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendable 
                     if i % 5 == 0 { progress(0.9 * Double(i + 1) / Double(mesh.count)) }
                 }
                 guard room.triangles >= 40 else { throw RoomScanError.noMesh }
+                guard room.texturedTriangles > 0 else { throw RoomScanError.noColor }
                 progress(0.94)
                 let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let url = documents.appendingPathComponent("Uy-rangli-" + UUID().uuidString.prefix(8) + ".glb")
-                try RoomGLB.write(room, photos: self.photos, to: url)
+                try RoomGLB.write(room, photos: self.photos, to: url, landmarks: landmarks)
                 completion(.success(RoomScanReport(file: url, triangles: room.triangles, textured: room.texturedTriangles,
                                                    clipped: room.triangles == RoomTexturing.triangleLimit && self.triangles > room.triangles)))
             } catch {

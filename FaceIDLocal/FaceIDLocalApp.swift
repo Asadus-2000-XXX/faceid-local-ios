@@ -16,7 +16,6 @@ private struct RootView:View {
     @State private var scanConsent=false
     @State private var houseScan=false
     @State private var roomConsent=false
-    @State private var planOnly=false
     @State private var roomPreview:RoomModelFile?
     @State private var name=""
     @State private var consent=""
@@ -34,16 +33,10 @@ private struct RootView:View {
         .sheet(isPresented:$exports) {exportsSheet}
         .sheet(isPresented:$people) {peopleSheet}
         .fullScreenCover(isPresented:$houseScan) {
-            if planOnly {HouseScanView {app.refreshFiles()}.tint(blue)}
-            else {DetailedHouseScan {app.refreshFiles()}.tint(blue)}
+            DetailedHouseScan {app.refreshFiles()}.tint(blue)
         }
         .confirmationDialog("Uy skanini boshlash",isPresented:$roomConsent,titleVisibility:.visible) {
-            if DetailedHouseController.supported {
-                Button("Rangli 3D model (GLB)") {startRoomScan(plan:false)}
-            }
-            if HouseScanController.supported {
-                Button("Xona rejasi (USDZ)") {startRoomScan(plan:true)}
-            }
+            Button("Davom etish") {app.releaseCameraForRoom {houseScan=true}}
             Button("Bekor qilish",role:.cancel) {}
         } message:{Text("Kameradan foydalanishga ruxsat bo‘lsa, xonalarni bitta seansda ketma-ket skan qiling.")}
         .confirmationDialog("Yuzni 3D skan qilish",isPresented:$scanConsent,titleVisibility:.visible) {
@@ -99,8 +92,8 @@ private struct RootView:View {
                         .disabled(!app.ready || !app.available.contains(where:{$0.usesDepth}))
                         Divider()
                         Button {roomConsent=true} label: {action("Uy skani",icon:"floorplan")}.buttonStyle(.plain)
-                        .disabled(!DetailedHouseController.supported && !HouseScanController.supported)
-                        if !DetailedHouseController.supported && !HouseScanController.supported {
+                        .disabled(!DetailedHouseController.supported)
+                        if !DetailedHouseController.supported {
                             Text("Uy skani uchun LiDAR’li iPhone kerak.").font(.footnote).foregroundStyle(.secondary)
                         }
                         Divider()
@@ -114,11 +107,6 @@ private struct RootView:View {
             }.navigationTitle("FaceID Local")
              .background(Color(uiColor:.systemGroupedBackground))
         }
-    }
-
-    private func startRoomScan(plan:Bool) {
-        planOnly=plan
-        app.releaseCameraForRoom {houseScan=true}
     }
 
     private func action(_ text:String,icon:String)->some View {

@@ -61,7 +61,19 @@ enum MeshSmoke {
         precondition(room.groups[0]==nil && room.groups[1]?.count==15 && room.groups[RoomTexturing.neutral]?.count==15)
         let colors=room.groups[1]!
         precondition(abs(colors[3] - 0.3875) < 0.0001 && abs(colors[4] - 0.59) < 0.0001)
-        try RoomGLB.write(room,photos:frames,to:output)
-        print("Room mesh RGB projection, depth occlusion and embedded texture smoke passed")
+        let door=RoomOutline(identifier:UUID(),kind:.door,transform:matrix_identity_float4x4,dimensions:SIMD3(0.9,2,0.1))
+        let window=RoomOutline(identifier:UUID(),kind:.window,transform:matrix_identity_float4x4,dimensions:SIMD3(0.9,2,0.1))
+        var passage=RoomPassage()
+        precondition(!passage.crossing(SIMD3(0,0,-0.55),at:0,through:[window]))
+        precondition(!passage.crossing(SIMD3(0,0,0.55),at:1,through:[window]))
+        precondition(!passage.crossing(SIMD3(0.72,0,-0.5),at:2,through:[door]))
+        precondition(!passage.crossing(SIMD3(0.72,0,0.5),at:3,through:[door]))
+        precondition(!passage.crossing(SIMD3(0.1,0,-0.57),at:4,through:[door]))
+        precondition(!passage.crossing(SIMD3(0.1,0,-0.06),at:5,through:[door]))
+        precondition(passage.crossing(SIMD3(0.1,0,0.40),at:6,through:[door]))
+        precondition(!passage.crossing(SIMD3(0.1,0,0.50),at:7,through:[door]))
+        precondition(!passage.crossing(SIMD3(0.1,0,-0.50),at:8,through:[door]))
+        try RoomGLB.write(room,photos:frames,to:output,landmarks:[door,window])
+        print("Room RGB projection, depth occlusion, doorway crossing and texture smoke passed")
     }
 }

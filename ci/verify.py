@@ -11,7 +11,7 @@ with zipfile.ZipFile(ipa) as archive:
     app = "Payload/FaceIDLocal.app/"
     info = plistlib.loads(archive.read(app + "Info.plist"))
     assert info["CFBundleIdentifier"] == "uz.maktab.faceid.ios"
-    assert info["CFBundleShortVersionString"] == "1.2.0" and info["CFBundleVersion"] == "3"
+    assert info["CFBundleShortVersionString"] == "1.3.0" and info["CFBundleVersion"] == "4"
     assert info["UIFileSharingEnabled"]
     assert info["NSCameraUsageDescription"]
     for model in ("yunet", "sface", "pad"):
@@ -33,7 +33,10 @@ room_data = room_glb.read_bytes()
 magic, version, length, json_size, typ = struct.unpack_from("<IIIII", room_data)
 assert (magic, version, length, typ) == (0x46546C67, 2, len(room_data), 0x4E4F534A)
 room = json.loads(room_data[20:20 + json_size])
-assert room["asset"]["extras"] == {"scan": "textured LiDAR scene", "triangles": 2, "texturedTriangles": 1}
+extras = room["asset"]["extras"]
+assert (extras["scan"], extras["triangles"], extras["texturedTriangles"]) == ("textured LiDAR scene", 2, 1)
+assert [surface["kind"] for surface in extras["landmarks"]] == ["door", "window"]
+assert all(len(surface["transform"]) == 16 for surface in extras["landmarks"])
 assert len(room["meshes"][0]["primitives"]) == 2
 binary_size, binary_type = struct.unpack_from("<II", room_data, 20 + json_size)
 assert binary_type == 0x004E4942 and binary_size == len(room_data) - 28 - json_size
