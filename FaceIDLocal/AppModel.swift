@@ -35,6 +35,7 @@ final class AppModel: ObservableObject {
     private var shots=[EnrollmentShot]()
     private var registrationName=""
     private var registrationConsent=""
+    private var homeCameraBeforeFaceScan:CameraMode?
     private let speaker=AVSpeechSynthesizer()
     private var spoken=[UUID:TimeInterval]()
     private var saved=[UUID:TimeInterval]()
@@ -124,6 +125,8 @@ final class AppModel: ObservableObject {
     func refreshFiles(){exports=Self.loadExports()}
 
     func startFaceScan() {
+        guard ready,!busy else{return}
+        homeCameraBeforeFaceScan=mode
         if !mode.usesDepth {mode=available.contains(.front) ? .front:.lidar}
         start(.scan)
     }
@@ -184,7 +187,12 @@ final class AppModel: ObservableObject {
 
     func closeCamera() {
         generation+=1;task=nil;capture.stop()
-        page=nil;marks=[];canTake=false;busy=false;cameraRunning=false;cameraFailure=false;status="";speaker.stopSpeaking(at:.immediate)
+        page=nil;marks=[];canTake=false;busy=false;cameraRunning=false;cameraFailure=false;status=""
+        if let original=homeCameraBeforeFaceScan {
+            mode=original
+            homeCameraBeforeFaceScan=nil
+        }
+        speaker.stopSpeaking(at:.immediate)
     }
 
     func startEnrollment(name:String,consent:String) {

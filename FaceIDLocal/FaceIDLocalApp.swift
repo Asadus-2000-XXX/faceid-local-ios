@@ -273,8 +273,14 @@ private struct CameraPage:View {
                 Text(app.status).font(.subheadline).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
                 if app.cameraFailure {
-                    Button("Kamerani qayta ochish"){app.retryCamera()}
-                        .buttonStyle(.bordered).controlSize(.large)
+                    if AVCaptureDevice.authorizationStatus(for:.video) == .denied,
+                       let settings=URL(string:UIApplication.openSettingsURLString) {
+                        Link("Kamera ruxsatini ochish",destination:settings)
+                            .buttonStyle(.bordered).controlSize(.large)
+                    } else {
+                        Button("Kamerani qayta ochish"){app.retryCamera()}
+                            .buttonStyle(.bordered).controlSize(.large)
+                    }
                 }
                 if page == .enroll {
                     if app.poseIndex==5 {
