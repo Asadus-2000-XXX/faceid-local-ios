@@ -8,10 +8,10 @@
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSRequiresIPhoneOS</key><true/>
-<key>NSCameraUsageDescription</key><string>Yuzni telefonda tanish, rozilik bilan ro‘yxatga olish va 3D skan qilish uchun kamera ishlatiladi.</string>
+<key>NSCameraUsageDescription</key><string>Yuzni telefonda tanish, rozilik bilan ro‘yxatga olish va 3D yuz va uy skanini olish uchun kamera ishlatiladi.</string>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>UILaunchScreen</key><dict/>

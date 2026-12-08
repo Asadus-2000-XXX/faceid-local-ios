@@ -57,17 +57,38 @@ static cv::Rect bounds(const float *x,cv::Size size) {
     } catch(const std::exception &) { return nil; }
 }
 - (NSArray<FIDFace *> *)analyze:(CVPixelBufferRef)image {
-    if(CVPixelBufferGetPixelFormatType(image)!=kCVPixelFormatType_32BGRA ||
-       CVPixelBufferLockBaseAddress(image,kCVPixelBufferLock_ReadOnly)!=kCVReturnSuccess) return @[];
+    OSType format=CVPixelBufferGetPixelFormatType(image);
+    bool nv12=format==kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+              format==kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    if((!nv12 && format!=kCVPixelFormatType_32BGRA) ||
+       CVPixelBufferLockBaseAddress(image,kCVPixelBufferLock_ReadOnly)!=kCVReturnSuccess)return @[];
     cv::Mat im;
     try {
-        cv::Mat src((int)CVPixelBufferGetHeight(image),(int)CVPixelBufferGetWidth(image),CV_8UC4,
-                    CVPixelBufferGetBaseAddress(image),CVPixelBufferGetBytesPerRow(image));
-        const double scale=std::min(1.0,1440.0/std::max(src.cols,src.rows));
-        if(scale < 1) {
-            cv::Mat small; cv::resize(src,small,cv::Size(),scale,scale,cv::INTER_AREA);
-            cv::cvtColor(small,im,cv::COLOR_BGRA2BGR);
-        } else cv::cvtColor(src,im,cv::COLOR_BGRA2BGR);
+        const double limit=1440.0;
+        if(nv12) {
+            cv::Mat luma((int)CVPixelBufferGetHeightOfPlane(image,0),(int)CVPixelBufferGetWidthOfPlane(image,0),CV_8UC1,
+                         CVPixelBufferGetBaseAddressOfPlane(image,0),CVPixelBufferGetBytesPerRowOfPlane(image,0));
+            cv::Mat chroma((int)CVPixelBufferGetHeightOfPlane(image,1),(int)CVPixelBufferGetWidthOfPlane(image,1),CV_8UC2,
+                           CVPixelBufferGetBaseAddressOfPlane(image,1),CVPixelBufferGetBytesPerRowOfPlane(image,1));
+            double scale=std::min(1.0,limit/std::max(luma.cols,luma.rows));
+            if(scale<1) {
+                const int w=std::max(2,cvRound(luma.cols*scale)/2*2);
+                const int h=std::max(2,cvRound(luma.rows*scale)/2*2);
+                cv::Mat y,uv;
+                cv::resize(luma,y,cv::Size(w,h),0,0,cv::INTER_AREA);
+                cv::resize(chroma,uv,cv::Size(w/2,h/2),0,0,cv::INTER_AREA);
+                cv::cvtColorTwoPlane(y,uv,im,cv::COLOR_YUV2BGR_NV12);
+            } else cv::cvtColorTwoPlane(luma,chroma,im,cv::COLOR_YUV2BGR_NV12);
+        } else {
+            cv::Mat src((int)CVPixelBufferGetHeight(image),(int)CVPixelBufferGetWidth(image),CV_8UC4,
+                        CVPixelBufferGetBaseAddress(image),CVPixelBufferGetBytesPerRow(image));
+            double scale=std::min(1.0,limit/std::max(src.cols,src.rows));
+            if(scale<1) {
+                cv::Mat small;
+                cv::resize(src,small,cv::Size(),scale,scale,cv::INTER_AREA);
+                cv::cvtColor(small,im,cv::COLOR_BGRA2BGR);
+            } else cv::cvtColor(src,im,cv::COLOR_BGRA2BGR);
+        }
     } catch(const std::exception &) {
         CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);
         return @[];

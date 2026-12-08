@@ -4,6 +4,23 @@ import CoreGraphics
 @main
 enum MeshSmoke {
     static func main() throws {
+        let native=DepthMap(width:4,height:3,samples:Array(0..<12).map {Float($0)},fx:10,fy:13,cx:1,cy:0.75)
+        let portrait=native.aligned(toWidth:3,height:4)
+        precondition(portrait?.samples == [8,4,0,9,5,1,10,6,2,11,7,3])
+        precondition(portrait?.fx==13 && portrait?.fy==10 && portrait?.cx==1.25 && portrait?.cy==1)
+        var guide=PhotoGuide()
+        precondition(guide.pick(yaw:0,pitch:0.42) == .front)
+        guide.save(.front,yaw:0,pitch:0.42,feature:[])
+        precondition(guide.pick(yaw:0.18,pitch:0.42) == .right)
+        guide.save(.right,yaw:0.18,pitch:0.42,feature:[])
+        precondition(guide.pick(yaw:0.18,pitch:0.42) == nil && guide.pick(yaw:-0.18,pitch:0.42) == .left)
+        var shutter=SteadyPhoto()
+        let face=CGRect(x:0.30,y:0.25,width:0.25,height:0.35)
+        precondition(!shutter.observe(.front,bounds:face,at:0,manual:true))
+        precondition(shutter.observe(.front,bounds:face,at:0.16,manual:true))
+        let move=face.offsetBy(dx:0.2,dy:0)
+        precondition(!shutter.observe(.front,bounds:move,at:0.2,manual:true))
+        print("Depth rotation/intrinsics, pose uniqueness and steady shutter smoke passed")
         let w=240,h=280
         var depths=[Float]()
         for y in 0..<h {

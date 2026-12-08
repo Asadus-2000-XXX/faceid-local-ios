@@ -11,6 +11,7 @@ with zipfile.ZipFile(ipa) as archive:
     app = "Payload/FaceIDLocal.app/"
     info = plistlib.loads(archive.read(app + "Info.plist"))
     assert info["CFBundleIdentifier"] == "uz.maktab.faceid.ios"
+    assert info["CFBundleShortVersionString"] == "1.1.0" and info["CFBundleVersion"] == "2"
     assert info["UIFileSharingEnabled"]
     assert info["NSCameraUsageDescription"]
     for model in ("yunet", "sface", "pad"):

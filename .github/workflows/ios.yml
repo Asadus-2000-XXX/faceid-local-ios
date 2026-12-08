@@ -26,7 +26,7 @@ jobs:
       - name: Validate 1M+ triangle binary GLB and IPA
         run: |
           mkdir -p /tmp/faceid-test
-          swiftc -O FaceIDLocal/DepthGeometry.swift FaceIDLocal/GLBWriter.swift ci/MeshSmoke.swift -o /tmp/faceid-test/mesh-test
+          swiftc -O FaceIDLocal/DepthGeometry.swift FaceIDLocal/GLBWriter.swift FaceIDLocal/PhotoGuide.swift ci/MeshSmoke.swift -o /tmp/faceid-test/mesh-test
           /tmp/faceid-test/mesh-test /tmp/faceid-test/check.glb ci/test-texture.jpg
           python3 ci/verify.py release/FaceID-Local-iOS-unsigned.ipa /tmp/faceid-test/check.glb
           cd release

@@ -14,6 +14,8 @@ private struct RootView:View {
     @State private var exports=false
     @State private var people=false
     @State private var scanConsent=false
+    @State private var houseScan=false
+    @State private var roomConsent=false
     @State private var name=""
     @State private var consent=""
     @State private var confirmed=false
@@ -29,8 +31,15 @@ private struct RootView:View {
         .sheet(isPresented:$enrollment) {enrollmentSheet}
         .sheet(isPresented:$exports) {exportsSheet}
         .sheet(isPresented:$people) {peopleSheet}
+        .fullScreenCover(isPresented:$houseScan) {
+            HouseScanView {app.refreshFiles()}.tint(blue)
+        }
+        .confirmationDialog("Uy skanini boshlash",isPresented:$roomConsent,titleVisibility:.visible) {
+            Button("Uy skanini boshlash") {app.releaseCameraForRoom {houseScan=true}}
+            Button("Bekor qilish",role:.cancel) {}
+        } message:{Text("Uy ichida kameradan foydalanishga ruxsat bo‘lsa, xonalarni bir seansda ketma-ket skan qiling.")}
         .confirmationDialog("Yuzni 3D skan qilish",isPresented:$scanConsent,titleVisibility:.visible) {
-            Button("Rozilik bor, skanni boshlash") {app.start(.scan)}
+            Button("Rozilik bor, skanni boshlash") {app.startFaceScan()}
             Button("Bekor qilish",role:.cancel) {}
         } message: {Text("Rozilik bilan skan qiling. GLB fayliga yuz shakli va kadr teksturasi yoziladi.")}
         .onChange(of:phase) {_,new in
@@ -62,7 +71,7 @@ private struct RootView:View {
                             name="";consent="";confirmed=false;enrollment=true
                         } label: {
                             action("Odam qo‘shish",icon:"person.badge.plus")
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).disabled(!app.vaultReady)
                         Divider()
                         Button {people=true} label: {action("Odamlar · \(app.people.count)",icon:"person.2")}
                             .buttonStyle(.plain)
@@ -76,15 +85,18 @@ private struct RootView:View {
                         Picker("Kamera manbasi",selection:$app.mode) {
                             ForEach(app.available) {Text($0.title).tag($0)}
                         }.pickerStyle(.menu)
-                        if app.mode.usesDepth {
-                            Button {scanConsent=true} label: {
-                                action("3D yuz skani",icon:"cube.transparent")
-                            }.buttonStyle(.plain)
-                        } else {
-                            Text("3D skan TrueDepth yoki LiDAR sensori bilan ochiladi.")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                        Button {scanConsent=true} label: {
+                            action("3D yuz skani",icon:"cube.transparent")
+                        }.buttonStyle(.plain)
+                        .disabled(!app.ready || !app.available.contains(where:{$0.usesDepth}))
+                        Divider()
+                        Button {roomConsent=true} label: {action("Uy skani",icon:"floorplan")}.buttonStyle(.plain)
+                        .disabled(!HouseScanController.supported)
+                        if !HouseScanController.supported {
+                            Text("Uy skani uchun LiDAR’li iPhone kerak.").font(.footnote).foregroundStyle(.secondary)
                         }
-                        Button {exports=true} label: {action("GLB fayllari",icon:"folder")}.buttonStyle(.plain)
+                        Divider()
+                        Button {app.refreshFiles();exports=true} label: {action("3D fayllar",icon:"folder")}.buttonStyle(.plain)
                     }.padding(16)
                     .background(.background,in:RoundedRectangle(cornerRadius:22))
                     Toggle("Tasdiqlangan ismni ovozda aytish",isOn:$app.speak)
@@ -149,7 +161,7 @@ private struct RootView:View {
     private var exportsSheet:some View {
         NavigationStack {
             List {
-                if app.exports.isEmpty {Text("Hali GLB fayli yo‘q")}
+                if app.exports.isEmpty {Text("Hali 3D fayl yo‘q")}
                 ForEach(app.exports) {file in
                     ShareLink(item:file.url) {
                         VStack(alignment:.leading,spacing:4) {
@@ -160,7 +172,7 @@ private struct RootView:View {
                         }
                     }
                 }
-            }.navigationTitle("GLB fayllari")
+            }.navigationTitle("3D fayllar")
             .safeAreaInset(edge:.bottom) {
                 Text("USB orqali Windows’dagi Apple Devices → Files → FaceID Local bo‘limidan saqlang.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -188,8 +200,11 @@ private struct CameraPreview:UIViewRepresentable {
     func updateUIView(_ view:CameraPreviewView,context:Context){orient(view)}
     private func orient(_ view:CameraPreviewView) {
         guard let c=view.preview.connection else{return}
-        if c.isVideoOrientationSupported {c.videoOrientation = .portrait}
-        if c.isVideoMirroringSupported {c.automaticallyAdjustsVideoMirroring=false;c.isVideoMirrored=false}
+        if c.isVideoRotationAngleSupported(90),c.videoRotationAngle != 90 {c.videoRotationAngle=90}
+        if c.isVideoMirroringSupported {
+            if c.automaticallyAdjustsVideoMirroring {c.automaticallyAdjustsVideoMirroring=false}
+            if c.isVideoMirrored {c.isVideoMirrored=false}
+        }
     }
 }
 
@@ -208,7 +223,16 @@ private struct CameraPage:View {
                 }.accessibilityLabel("Orqaga")
                 Text(page == .enroll ? "Besh rakurs" : (page == .scan ? "3D yuz skani" : "Kamera")).font(.headline)
                 Spacer()
-                Text(app.cameraInfo).font(.caption).foregroundStyle(.secondary).padding(.trailing,13)
+                Menu {
+                    ForEach(app.available.filter {page != .scan || $0.usesDepth}) {source in
+                        Button {app.changeCamera(source)} label: {
+                            if source==app.mode {Label(source.title,systemImage:"checkmark")}
+                            else {Text(source.title)}
+                        }
+                    }
+                } label:{Image(systemName:"camera.rotate").frame(width:48,height:48)}
+                .accessibilityLabel("Kamera almashtirish")
+                .disabled(app.busy || (page == .enroll && app.poseIndex>0))
             }
             GeometryReader {g in
                 let ratio=max(0.1,app.aspect)
@@ -237,15 +261,29 @@ private struct CameraPage:View {
                 .background(.black)
             }
             VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Text(app.mode.title).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(app.cameraInfo).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 if page == .enroll {
                     Text("\(app.poseIndex) / 5 · \(app.currentPose)").font(.headline)
                     ProgressView(value:Double(app.poseIndex),total:5)
                 }
                 Text(app.status).font(.subheadline).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
+                if app.cameraFailure {
+                    Button("Kamerani qayta ochish"){app.retryCamera()}
+                        .buttonStyle(.bordered).controlSize(.large)
+                }
                 if page == .enroll {
-                    if app.poseIndex==5 {Button("Profilni saqlash"){app.saveEnrollment()}.buttonStyle(.borderedProminent).disabled(app.busy)}
-                    else {Button("Suratga olish"){app.takePose()}.buttonStyle(.borderedProminent).disabled(!app.canTake)}
+                    if app.poseIndex==5 {
+                        Button("Profilni saqlash"){app.saveEnrollment()}
+                            .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.busy)
+                    } else {
+                        Button{app.takePose()} label:{Label("Suratga olish",systemImage:"camera")}
+                            .buttonStyle(.borderedProminent).controlSize(.large).disabled(!app.cameraRunning)
+                    }
                 }
                 if page == .scan {
                     Toggle("1 mln uchburchak rejimi",isOn:$dense).font(.subheadline).disabled(app.busy)

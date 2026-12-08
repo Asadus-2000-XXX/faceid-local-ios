@@ -41,6 +41,9 @@ targets:
       - sdk: Security.framework
       - sdk: UIKit.framework
       - sdk: SceneKit.framework
+      - sdk: ARKit.framework
+      - sdk: RoomPlan.framework
+      - sdk: QuickLook.framework
 schemes:
   FaceIDLocal:
     build:
