@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import simd
 
 @main
 enum MeshSmoke {
@@ -42,5 +43,25 @@ enum MeshSmoke {
         let source=try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2]))
         try GLBWriter.export(dense,texture:source,dense:true,to:output)
         print("Measured \(measured.triangles) triangles, dense \(dense.triangles) triangles, synthetic fixture")
+        try verifyRoom(photo:URL(fileURLWithPath:CommandLine.arguments[2]),output:URL(fileURLWithPath:CommandLine.arguments[3]))
+    }
+
+    static func verifyRoom(photo:URL,output:URL) throws {
+        func frame(distance:UInt16) -> RoomPhoto {
+            let depth=RoomDepthGrid(width:8,height:8,millimeters:Array(repeating:distance,count:64))
+            return RoomPhoto(jpeg:photo,position:.zero,forward:SIMD3(0,0,-1),view:matrix_identity_float4x4,
+                             focal:SIMD2(0.75,0.75),principal:SIMD2(0.5,0.5),depth:depth)
+        }
+        let frames=[frame(distance:650), frame(distance:2000)]
+        let points:[SIMD3<Float>]=[SIMD3(-0.3,-0.24,-2),SIMD3(0.3,-0.24,-2),SIMD3(0.24,0.25,-2),
+                                  SIMD3(-0.2,-0.24,1),SIMD3(0.2,-0.24,1),SIMD3(0.2,0.25,1)]
+        var room=TexturedRoom()
+        RoomTexturing.append(RoomMeshChunk(vertices:points,indices:[0,1,2,3,4,5]),photos:frames,to:&room)
+        precondition(room.triangles==2 && room.texturedTriangles==1)
+        precondition(room.groups[0]==nil && room.groups[1]?.count==15 && room.groups[RoomTexturing.neutral]?.count==15)
+        let colors=room.groups[1]!
+        precondition(abs(colors[3] - 0.3875) < 0.0001 && abs(colors[4] - 0.59) < 0.0001)
+        try RoomGLB.write(room,photos:frames,to:output)
+        print("Room mesh RGB projection, depth occlusion and embedded texture smoke passed")
     }
 }

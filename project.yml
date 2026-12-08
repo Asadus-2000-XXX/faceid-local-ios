@@ -42,6 +42,8 @@ targets:
       - sdk: UIKit.framework
       - sdk: SceneKit.framework
       - sdk: ARKit.framework
+      - sdk: RealityKit.framework
+      - sdk: ImageIO.framework
       - sdk: RoomPlan.framework
       - sdk: QuickLook.framework
 schemes:
